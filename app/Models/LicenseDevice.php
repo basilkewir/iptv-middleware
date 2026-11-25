@@ -36,6 +36,9 @@ class LicenseDevice extends Model
         'ip_address',
         'mac_address',
         'status',
+        'activation_count',
+        'first_activated_at',
+        'last_seen_at',
         'metadata',
     ];
 
@@ -46,6 +49,11 @@ class LicenseDevice extends Model
     public function license()
     {
         return $this->belongsTo(License::class);
+    }
+
+    public function validationLogs()
+    {
+        return $this->hasMany(LicenseValidationLog::class, 'device_id', 'device_id');
     }
 
     public static function generateFingerprint(array $deviceInfo): string

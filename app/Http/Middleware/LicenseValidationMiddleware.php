@@ -99,13 +99,7 @@ class LicenseValidationMiddleware
      */
     private function extractToken(Request $request): ?string
     {
-        $authHeader = $request->header('Authorization');
-        
-        if (!$authHeader || !str_starts_with($authHeader, 'Bearer ')) {
-            return null;
-        }
-
-        return substr($authHeader, 7);
+        return $request->bearerToken();
     }
 
     /**

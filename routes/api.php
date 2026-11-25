@@ -14,7 +14,7 @@ use App\Http\Controllers\Api\ReviewController;
 use App\Http\Controllers\Api\LicenseController;
 
 // Public endpoint for HMS to fetch channel list (used for default channel picker)
-Route::get('/hms/channels', function () {
+Route::middleware('license.check')->get('/hms/channels', function () {
     $channels = \App\Models\Channel::where('is_active', true)
         ->orderBy('channel_number')
         ->get(['id', 'name', 'slug', 'channel_number', 'logo_url'])
@@ -27,8 +27,11 @@ Route::get('/hms/channels', function () {
     return response()->json(['success' => true, 'channels' => $channels]);
 });
 
-Route::group([], function () {
+Route::post('/license/validate', [LicenseController::class, 'validateLicense']);
+Route::post('/license/validate-token', [LicenseController::class, 'validateToken']);
+Route::post('/license/refresh', [LicenseController::class, 'refreshToken']);
 
+Route::middleware('license.check')->group(function () {
     Route::post('/auth/register', [AuthController::class, 'register']);
     Route::post('/auth/login', [AuthController::class, 'login']);
     Route::post('/auth/logout', [AuthController::class, 'logout'])->middleware('auth:sanctum');
@@ -52,9 +55,6 @@ Route::group([], function () {
     Route::get('/epg/upcoming', [EPGController::class, 'upcoming']);
     Route::get('/epg', [EPGController::class, 'programs']);
     Route::get('/epg/{channel}', [EPGController::class, 'channelEPG']);
-
-    // License validation endpoint (POST only, no middleware - public for initial license check)
-    Route::post('/license/validate', [LicenseController::class, 'validate']);
 
     // License validation middleware applied to all routes below
     Route::middleware('license')->group(function () {

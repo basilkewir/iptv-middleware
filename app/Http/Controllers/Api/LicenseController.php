@@ -6,70 +6,46 @@ use App\Http\Controllers\Controller;
 use App\Services\LicenseService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
-use Illuminate\Support\Facades\Validator;
 
 class LicenseController extends Controller
 {
-    private $licenseService;
-
-    public function __construct()
+    public function __construct(private LicenseService $licenseService)
     {
-        $this->licenseService = new LicenseService();
     }
 
     /**
      * Validate license key and get token
      */
-    public function validate(Request $request, array $rules = [], array $messages = [], array $attributes = []): JsonResponse
+    public function validateLicense(Request $request): JsonResponse
     {
-        $input = $request->all();
-
-        $validator = Validator::make($input, [
-            'license_key' => 'required|string',
-            'device_type' => 'required|string',
-            'device_name' => 'sometimes|string',
-            'device_model' => 'sometimes|string',
-            'device_os' => 'sometimes|string',
-            'device_os_version' => 'sometimes|string',
-            'app_version' => 'sometimes|string',
-            'device_id' => 'sometimes|string',
-        ], $messages, $attributes);
-
-        if ($validator->fails()) {
-            return response()->json([
-                'success' => false,
-                'error' => 'Validation failed',
-                'errors' => $validator->errors()
-            ], 422);
-        }
-
-        $validated = $validator->validated();
-
-        $licenseKey = $validated['license_key'] ?? '';
-        $deviceType = $validated['device_type'] ?? '';
-        $deviceName = $validated['device_name'] ?? 'Android TV';
-        $deviceModel = $validated['device_model'] ?? '';
-        $deviceOs = $validated['device_os'] ?? '';
-        $deviceOsVersion = $validated['device_os_version'] ?? '';
-        $appVersion = $validated['app_version'] ?? '';
-        $deviceId = $validated['device_id'] ?? '';
+        $validated = $request->validate([
+            'license_key' => ['required', 'string', 'size:35'],
+            'device_type' => ['required', 'string', 'in:android_tv,smart_tv,management_backend,admin_panel'],
+            'device_id' => ['required', 'string', 'max:255'],
+            'device_name' => ['sometimes', 'nullable', 'string', 'max:255'],
+            'device_model' => ['sometimes', 'nullable', 'string', 'max:255'],
+            'device_os' => ['sometimes', 'nullable', 'string', 'max:100'],
+            'device_os_version' => ['sometimes', 'nullable', 'string', 'max:100'],
+            'app_version' => ['sometimes', 'nullable', 'string', 'max:50'],
+            'metadata' => ['sometimes', 'array'],
+        ]);
 
         $deviceInfo = [
-            'device_type' => $deviceType,
-            'device_name' => $deviceName,
-            'device_model' => $deviceModel,
-            'device_os' => $deviceOs,
-            'device_os_version' => $deviceOsVersion,
-            'app_version' => $appVersion,
-            'device_id' => $deviceId,
-            'ip_address' => request()->ip(),
+            'device_type' => $validated['device_type'],
+            'device_name' => $validated['device_name'] ?? 'Unknown Device',
+            'device_model' => $validated['device_model'] ?? '',
+            'device_os' => $validated['device_os'] ?? '',
+            'device_os_version' => $validated['device_os_version'] ?? '',
+            'app_version' => $validated['app_version'] ?? '',
+            'device_id' => $validated['device_id'],
+            'ip_address' => $request->ip(),
             'mac_address' => '',
-            'metadata' => [],
+            'metadata' => $validated['metadata'] ?? [],
         ];
 
-        $result = $this->licenseService->validateLicense($licenseKey, $deviceInfo);
+        $result = $this->licenseService->validateLicense($validated['license_key'], $deviceInfo);
 
-        return response()->json($result);
+        return response()->json($result, $this->licenseResponseStatus($result));
     }
 
     /**
@@ -82,8 +58,27 @@ class LicenseController extends Controller
         ]);
 
         $result = $this->licenseService->validateToken($validated['token']);
+        if (empty($result['valid'])) {
+            return response()->json([
+                'success' => false,
+                'error' => $result['error'] ?? 'Token is invalid.',
+            ], 401);
+        }
 
-        return response()->json($result);
+        return response()->json([
+            'success' => true,
+            'features' => $result['features'],
+            'license' => [
+                'id' => $result['license']->id,
+                'type' => $result['license']->license_type,
+                'expires_at' => $result['license']->expires_at?->toISOString(),
+            ],
+            'device' => [
+                'id' => $result['device']->id,
+                'type' => $result['device']->device_type,
+                'status' => $result['device']->status,
+            ],
+        ]);
     }
 
     /**
@@ -95,26 +90,29 @@ class LicenseController extends Controller
             'token' => 'required|string',
         ]);
 
-        // Decode the token to get license and device info
-        $decoded = JWT::decode($validated['token'], new Key(config('license.jwt_secret'), 'HS256'));
-
-        $license = \App\Models\License::find($decoded->license_id);
-        $device = \App\Models\LicenseDevice::find($decoded->device_id);
-
-        if (!$license || !$device || !$device->isActive()) {
+        $tokenValidation = $this->licenseService->validateToken($validated['token']);
+        if (empty($tokenValidation['valid'])) {
             return response()->json([
                 'success' => false,
-                'error' => 'License or device not found or inactive',
+                'error' => $tokenValidation['error'] ?? 'Token is invalid.',
             ], 401);
         }
 
-        $token = $this->licenseService->generateToken($license, $device);
-
-        return response()->json([
-            'success' => true,
-            'token' => $token,
-            'expires_at' => now()->addSeconds(config('license.token_expiration'))->toISOString(),
+        $device = $tokenValidation['device'];
+        $result = $this->licenseService->validateLicense($tokenValidation['license']->license_key, [
+            'device_id' => $device->device_id,
+            'device_type' => $device->device_type,
+            'device_name' => $device->device_name,
+            'device_model' => $device->device_model,
+            'device_os' => $device->device_os,
+            'device_os_version' => $device->device_os_version,
+            'app_version' => $device->app_version,
+            'ip_address' => $request->ip(),
+            'mac_address' => $device->mac_address,
+            'metadata' => $device->metadata ?? [],
         ]);
+
+        return response()->json($result, $this->licenseResponseStatus($result));
     }
 
     /**
@@ -149,5 +147,14 @@ class LicenseController extends Controller
         );
 
         return response()->json($result);
+    }
+
+    private function licenseResponseStatus(array $result): int
+    {
+        return match ($result['code'] ?? null) {
+            'LICENSE_SERVER_UNAVAILABLE', 'LICENSE_VALIDATION_FAILED', 'LICENSE_CONFIGURATION_ERROR' => 503,
+            'DEVICE_LIMIT_REACHED' => 403,
+            default => ! empty($result['success']) ? 200 : 422,
+        };
     }
 }

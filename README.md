@@ -82,12 +82,25 @@ composer install
 npm install
 cp .env.example .env
 php artisan key:generate
-# Edit .env — set DB, Redis, LICENSE_JWT_SECRET values
+# Edit .env — set DB/Redis and, only if configured on kewirdev.com, KEWIRDEV_API_SECRET
 php artisan migrate
 php artisan db:seed
 npm run dev
 php artisan serve --port=25460
 ```
+
+## License activation
+
+The middleware validates its license online with `https://kewirdev.com/api/license`.
+Activate it from the web panel at `/license-required`; IPTV, playlist, and API
+content routes remain unavailable until the local installation has a valid
+license. Protected endpoints revalidate the installation online at the
+`LICENSE_PERIODIC_VALIDATION_INTERVAL` (default: one hour). A license-server
+outage does not grant offline access.
+
+`LICENSE_JWT_SECRET` signs short-lived tokens issued by this installation and
+defaults to `APP_KEY`. Leave `KEWIRDEV_API_SECRET` empty unless the same shared
+secret is configured on kewirdev.com; it is not the local JWT secret.
 
 ## API
 

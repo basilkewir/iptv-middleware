@@ -140,7 +140,7 @@ return [
         'cache_duration' => 300, // 5 minutes
         'offline_validation_duration' => 86400, // 24 hours
         'require_periodic_validation' => true,
-        'periodic_validation_interval' => 3600, // 1 hour
+        'periodic_validation_interval' => (int) env('LICENSE_PERIODIC_VALIDATION_INTERVAL', 3600),
     ],
 
     // Security Features
@@ -171,7 +171,7 @@ return [
         // (its signature check is opt-in). Only set this when the license
         // server has the SAME key configured: a signature that does not match
         // is rejected outright, which is worse than sending none.
-        'secret' => env('KEWIRDEV_API_SECRET') ?: env('LICENSE_JWT_SECRET'),
+        'secret' => env('KEWIRDEV_API_SECRET'),
     ],
 
     // Notification Configuration

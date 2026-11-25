@@ -13,6 +13,9 @@ class License extends Model
         'license_key',
         'hotel_id',
         'hotel_name',
+        'device_id',
+        'device_type',
+        'device_fingerprint',
         'license_type',
         'status',
         'max_devices',
@@ -56,6 +59,10 @@ class License extends Model
             return false;
         }
 
+        if ($this->license_type === self::LICENSE_TYPE_TRIAL && $this->expires_at === null) {
+            return false;
+        }
+
         // Perpetual licenses never expire
         if ($this->license_type === self::TYPE_PERPETUAL) {
             return true;
@@ -79,7 +86,8 @@ class License extends Model
             return false;
         }
 
-        return $this->expires_at !== null && $this->expires_at->isPast();
+        return ($this->license_type === self::LICENSE_TYPE_TRIAL && $this->expires_at === null)
+            || ($this->expires_at !== null && $this->expires_at->isPast());
     }
 
     /**
@@ -139,6 +147,16 @@ return $mapping[$deviceType] ?? $deviceType;
     public function licenseDevices()
     {
         return $this->hasMany(LicenseDevice::class, 'license_id');
+    }
+
+    public function devices()
+    {
+        return $this->licenseDevices();
+    }
+
+    public function activeDevices()
+    {
+        return $this->licenseDevices()->where('status', LicenseDevice::STATUS_ACTIVE);
     }
 
     public function validationLogs()

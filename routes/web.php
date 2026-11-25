@@ -37,7 +37,7 @@ use Inertia\Inertia;
 // ─── Guest Routes ──────────────────────────────────────────────────────────────
 // Public HLS playback (no session auth — consumed directly by the video player).
 // Serves playlists/segments already written to storage by the playout engine.
-Route::get('/hls/{key}/{file}', [HlsController::class, 'serve'])
+Route::middleware('license.check')->get('/hls/{key}/{file}', [HlsController::class, 'serve'])
     ->where('key', '[^/]+')
     ->where('file', '.*')
     ->name('hls.serve');
@@ -632,6 +632,7 @@ Route::middleware(['license.check', 'auth:web', \App\Http\Middleware\EnforceSess
     });
 
 // ─── Xtream Codes API (Public - for IPTV player clients) ──────────────────────
+Route::middleware('license.check')->group(function () {
 Route::get('/player_api.php', function (Request $request) {
     $xtream = new \App\Http\Controllers\XtreamController;
     $action = $request->input('action', '');
@@ -757,6 +758,7 @@ Route::get('/edge/live/{username}/{token}/{streamId}', function ($username, $tok
         'X-Accel-Redirect'          => "/internal_hls/{$channelId}/playlist.m3u8",
     ]);
 })->where('streamId', '.*');
+});
 
 // ─── Multicast sweep (above the catch-all so it is reachable) ─────────────────
 // Was registered *after* the /{any} catch-all and was therefore unreachable.

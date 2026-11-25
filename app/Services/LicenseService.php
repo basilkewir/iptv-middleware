@@ -8,7 +8,6 @@ use App\Models\LicenseValidationLog;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
-use Carbon\Carbon;
 use Firebase\JWT\JWT;
 use Firebase\JWT\Key;
 
@@ -18,7 +17,7 @@ class LicenseService
     private $tokenExpiration;
     protected KewirDevLicenseService $kewirDev;
 
-    public function __construct()
+    public function __construct(KewirDevLicenseService $kewirDev)
     {
         // This secret only signs the *local* session JWT, which is verified by
         // this same installation — so APP_KEY is a valid key and every install
@@ -26,7 +25,7 @@ class LicenseService
         // .env; set it only if you want to rotate the key.
         $this->jwtSecret = config('license.jwt_secret') ?: config('app.key');
         $this->tokenExpiration = (int) (config('license.token_expiration') ?: 3600);
-        $this->kewirDev = new KewirDevLicenseService();
+        $this->kewirDev = $kewirDev;
     }
 
     /**
@@ -43,12 +42,13 @@ class LicenseService
         if (empty($this->jwtSecret)) {
             return $this->createValidationResponse(
                 false,
-                'License signing secret is not configured on this server (LICENSE_JWT_SECRET / KEWIRDEV_API_SECRET).',
+                'License signing secret is not configured on this server (APP_KEY / LICENSE_JWT_SECRET).',
                 null,
                 $licenseKey,
                 $deviceInfo,
                 $startTime,
-                LicenseValidationLog::STATUS_FAILED
+                LicenseValidationLog::STATUS_FAILED,
+                ['code' => 'LICENSE_CONFIGURATION_ERROR']
             );
         }
 
@@ -59,7 +59,7 @@ class LicenseService
 
             if (! empty($remoteResult['success'])) {
                 // Remote says valid — sync license + device to local DB
-                $license = $this->syncLicenseFromRemote($remoteResult, $licenseKey, $deviceInfo);
+                $license = $this->syncLicenseFromRemote($licenseKey, $deviceInfo);
 
                 $deviceFingerprint = LicenseDevice::generateFingerprint($deviceInfo);
                 $device = $this->handleDeviceBinding($license, $deviceInfo, $deviceFingerprint);
@@ -72,7 +72,8 @@ class LicenseService
                         $licenseKey,
                         $deviceInfo,
                         $startTime,
-                        LicenseValidationLog::STATUS_BLOCKED
+                        LicenseValidationLog::STATUS_BLOCKED,
+                        ['code' => 'DEVICE_LIMIT_REACHED']
                     );
                 }
 
@@ -102,7 +103,7 @@ class LicenseService
             // Remote rejected the key — offline validation is not allowed.
             if ($remoteStatus !== KewirDevLicenseService::STATUS_REJECTED) {
                 Log::warning('License validation unavailable, online validation is required', [
-                    'license_key' => $licenseKey,
+                    'license_key_hash' => hash('sha256', $licenseKey),
                     'status'      => $remoteStatus,
                 ]);
             }
@@ -116,19 +117,23 @@ class LicenseService
                 $startTime,
                 $remoteStatus === KewirDevLicenseService::STATUS_REJECTED
                     ? LicenseValidationLog::STATUS_INVALID
-                    : LicenseValidationLog::STATUS_FAILED
+                    : LicenseValidationLog::STATUS_FAILED,
+                ['code' => $remoteStatus === KewirDevLicenseService::STATUS_REJECTED
+                    ? 'LICENSE_INVALID'
+                    : 'LICENSE_SERVER_UNAVAILABLE']
             );
         } catch (\Throwable $e) {
             Log::error('License validation error', ['error' => $e->getMessage()]);
 
             return $this->createValidationResponse(
                 false,
-                'License validation failed: '.$e->getMessage(),
+                'License validation failed. Please try again later.',
                 null,
                 $licenseKey,
                 $deviceInfo,
                 $startTime,
-                LicenseValidationLog::STATUS_FAILED
+                LicenseValidationLog::STATUS_FAILED,
+                ['code' => 'LICENSE_VALIDATION_FAILED']
             );
         }
     }
@@ -136,36 +141,47 @@ class LicenseService
     /**
      * Sync a remotely-validated license into the local database.
      *
-     * Details come from kewirdev.com /info (via the token from the validate
-     * response); the validate payload itself only carries a short-lived JWT.
+     * Details are fetched from kewirdev.com /info using its license_key query
+     * contract. An incomplete response must never become an unexpired local
+     * license.
      */
-    protected function syncLicenseFromRemote(array $remote, string $licenseKey, array $deviceInfo): License
+    protected function syncLicenseFromRemote(string $licenseKey, array $deviceInfo): License
     {
-        $info = $this->kewirDev->fetchLicenseInfo((string) ($remote['token'] ?? '')) ?: [];
-        $licenseData = array_merge($info, is_array($remote['license'] ?? null) ? $remote['license'] : []);
+        $info = $this->kewirDev->fetchLicenseInfo($licenseKey);
 
-        $values = [
-            'hotel_id'      => $licenseData['hotel_id']      ?? $licenseKey,
-            'hotel_name'    => $licenseData['hotel_name']    ?? 'Licensed Hotel',
-            'license_type'  => KewirDevLicenseService::normalizeLicenseType($licenseData['license_type'] ?? null),
-            'status'        => License::STATUS_ACTIVE,
-            'max_devices'   => $licenseData['device_usage']['maximum'] ?? $licenseData['max_devices'] ?? 5,
-            'features'      => KewirDevLicenseService::normalizeFeatures($licenseData['features'] ?? null),
-            'expires_at'    => $licenseData['expires_at']    ?? null,
-        ];
-
-        $license = License::firstOrCreate(['license_key' => $licenseKey], $values);
-
-        // Keep the local record in sync with the authoritative remote data.
-        $synced = array_intersect_key($values, array_flip([
-            'hotel_name', 'license_type', 'status', 'max_devices', 'features', 'expires_at',
-        ]));
-
-        if ($synced) {
-            $license->update($synced);
+        if ($info === null) {
+            throw new \RuntimeException('The license server did not return valid license details.');
         }
 
-        return $license->fresh();
+        $values = [
+            'hotel_id' => $info['hotel_id'] ?? null,
+            'hotel_name' => $info['hotel_name'] ?? 'Licensed Hotel',
+            'device_id' => gethostname() ?: 'web-'.php_uname('n'),
+            'device_type' => License::DEVICE_TYPE_ADMIN_PANEL,
+            'device_fingerprint' => LicenseDevice::generateFingerprint([
+                'device_id' => gethostname() ?: 'web-'.php_uname('n'),
+                'device_type' => License::DEVICE_TYPE_ADMIN_PANEL,
+                'device_name' => 'IPTV Middleware Admin',
+            ]),
+            'license_type' => KewirDevLicenseService::normalizeLicenseType($info['license_type']),
+            'status' => License::STATUS_ACTIVE,
+            'max_devices' => KewirDevLicenseService::normalizeMaxDevices($info),
+            'features' => KewirDevLicenseService::normalizeFeatures($info['features']),
+            'expires_at' => $info['expires_at'],
+            'last_validated_at' => now(),
+        ];
+
+        $license = DB::transaction(function () use ($licenseKey, $values): License {
+            License::query()
+                ->where('license_key', '!=', $licenseKey)
+                ->where('status', License::STATUS_ACTIVE)
+                ->update(['status' => License::STATUS_SUSPENDED]);
+
+            return License::updateOrCreate(['license_key' => $licenseKey], $values)->fresh();
+        });
+        Cache::forget('kewirdev_license_check:'.$license->id.':'.hash('sha256', $licenseKey));
+
+        return $license;
     }
 
     /**
@@ -185,13 +201,18 @@ class LicenseService
             
             // Check if license still exists and is valid
             $license = License::find($decoded->license_id);
-            if (!$license || !$license->isValid()) {
+            if (!$license
+                || !$license->isValid()
+                || !hash_equals((string) $license->license_key, (string) $decoded->license_key)) {
                 return ['valid' => false, 'error' => 'License no longer valid'];
             }
 
             // Check if device still exists and is active
             $device = LicenseDevice::find($decoded->device_id);
-            if (!$device || !$device->isActive()) {
+            if (!$device
+                || !$device->isActive()
+                || (int) $device->license_id !== (int) $license->id
+                || !hash_equals((string) $device->device_fingerprint, (string) $decoded->device_fingerprint)) {
                 return ['valid' => false, 'error' => 'Device no longer active'];
             }
 
@@ -202,7 +223,7 @@ class LicenseService
                 'features' => $license->getAvailableFeatures()
             ];
 
-        } catch (\Exception $e) {
+        } catch (\Throwable $e) {
             Log::warning('JWT decode failed', ['error' => $e->getMessage()]);
             return ['valid' => false, 'error' => 'Token is invalid or has expired. Please re-validate your license.'];
         }
@@ -339,8 +360,22 @@ class LicenseService
         }
         
         // Decode header and payload
-        $header = json_decode($this->base64_url_decode($parts[0]), true);
-        $payload = json_decode($this->base64_url_decode($parts[1]), true);
+        $headerJson = $this->base64_url_decode($parts[0]);
+        $payloadJson = $this->base64_url_decode($parts[1]);
+        if ($headerJson === false || $payloadJson === false) {
+            return null;
+        }
+
+        $header = json_decode($headerJson, true);
+        $payload = json_decode($payloadJson, true);
+        if (!is_array($header)
+            || ($header['alg'] ?? null) !== 'HS256'
+            || !is_array($payload)
+            || !isset($payload['exp'], $payload['license_id'], $payload['license_key'], $payload['device_id'], $payload['device_fingerprint'])
+            || !is_numeric($payload['exp'])
+            || (int) $payload['exp'] <= time()) {
+            return null;
+        }
         
         // Verify signature
         $signingInput = $parts[0] . '.' . $parts[1];
@@ -352,10 +387,6 @@ class LicenseService
         }
         
         // Check expiration
-        if (isset($payload['exp']) && $payload['exp'] < time()) {
-            return null;
-        }
-        
         // Return as stdClass
         $result = new \stdClass();
         foreach ($payload as $key => $value) {
@@ -368,9 +399,12 @@ class LicenseService
     /**
      * Base64 URL decode
      */
-    private function base64_url_decode($input): string
+    private function base64_url_decode(string $input): string|false
     {
-        return base64_decode(str_pad(strtr($input, '-_', '+/'), strlen($input) % 4 ? strlen($input) + (4 - strlen($input) % 4) : strlen($input), '='));
+        return base64_decode(
+            str_pad(strtr($input, '-_', '+/'), strlen($input) % 4 ? strlen($input) + (4 - strlen($input) % 4) : strlen($input), '='),
+            true
+        );
     }
 
     /**
@@ -388,6 +422,10 @@ class LicenseService
     ): array {
         $processingTime = microtime(true) - $startTime;
 
+        // Avoid persisting the bearer token; it can be used until its expiry.
+        $loggedAdditionalData = $additionalData;
+        unset($loggedAdditionalData['token']);
+
         // Log validation attempt
         LicenseValidationLog::create([
             'license_id' => $license?->id,
@@ -397,13 +435,13 @@ class LicenseService
             'ip_address' => request()->ip(),
             'user_agent' => request()->userAgent(),
             'request_data' => [
-                'license_key' => $licenseKey,
+                'license_key_hash' => hash('sha256', $licenseKey),
                 'device_info' => $deviceInfo
             ],
             'response_data' => array_merge([
                 'success' => $success,
                 'message' => $message
-            ], $additionalData),
+            ], $loggedAdditionalData),
             'error_message' => $success ? null : $message,
             'processing_time' => $processingTime,
             'validated_at' => now()
@@ -433,19 +471,6 @@ class LicenseService
     {
         $cacheKey = "license_validation:{$licenseKey}:{$deviceFingerprint}";
         return Cache::get($cacheKey);
-    }
-
-    /**
-     * Create new license
-     */
-    public function createLicense(array $data): License
-    {
-        return License::create(array_merge($data, [
-            'license_key' => License::generateLicenseKey(),
-            'status' => License::STATUS_ACTIVE,
-            'current_devices' => 0,
-            'validation_count' => 0
-        ]));
     }
 
     /**

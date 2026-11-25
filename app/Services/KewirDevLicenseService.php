@@ -3,6 +3,9 @@
 namespace App\Services;
 
 use App\Models\License;
+use App\Models\LicenseDevice;
+use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
@@ -23,8 +26,8 @@ class KewirDevLicenseService
     {
         $this->baseUrl = rtrim((string) (config('license.api.base_url') ?: 'https://kewirdev.com/api/license'), '/');
 
-        // Only the dedicated shared key (KEWIRDEV_API_SECRET / LICENSE_JWT_SECRET
-        // as set in .env) signs requests to kewirdev.com. Deliberately NOT
+        // Only the dedicated shared key (KEWIRDEV_API_SECRET in .env) signs
+        // requests to kewirdev.com. Deliberately NOT
         // falling back to config('license.jwt_secret'): that is the *local*
         // session key (APP_KEY by default) and a signature made with it is
         // rejected by the server — worse than sending the request unsigned.
@@ -52,7 +55,7 @@ class KewirDevLicenseService
             'device_os'        => $deviceInfo['device_os'] ?? '',
             'device_os_version' => $deviceInfo['device_os_version'] ?? '',
             'app_version'      => $deviceInfo['app_version'] ?? '',
-        ]);
+        ], JSON_THROW_ON_ERROR);
 
         $headers = [
             'Content-Type' => 'application/json',
@@ -77,7 +80,7 @@ class KewirDevLicenseService
             $json = $response->json();
 
             if ($response->successful() && is_array($json)) {
-                if (! empty($json['success'])) {
+                if (($json['success'] ?? false) === true) {
                     return array_merge($json, ['status' => self::STATUS_OK]);
                 }
 
@@ -88,20 +91,29 @@ class KewirDevLicenseService
                 ];
             }
 
-            Log::warning('kewirdev.com validation rejected', [
+            $status = $response->serverError() || $response->status() === 429
+                ? self::STATUS_ERROR
+                : self::STATUS_REJECTED;
+
+            Log::warning('kewirdev.com validation failed', [
                 'status' => $response->status(),
-                'body'   => $json,
+                'license_key_hash' => hash('sha256', $licenseKey),
             ]);
 
             return [
                 'success' => false,
-                'status'  => self::STATUS_REJECTED,
+                'status'  => $status,
                 'message' => is_array($json)
                     ? self::extractMessage($json)
-                    : 'Remote validation failed (HTTP '.$response->status().').',
+                    : ($status === self::STATUS_ERROR
+                        ? 'The license server is temporarily unavailable.'
+                        : 'Remote validation failed (HTTP '.$response->status().').'),
             ];
         } catch (ConnectionException $e) {
-            Log::warning('kewirdev.com API connection failed', ['error' => $e->getMessage()]);
+            Log::warning('kewirdev.com API connection failed', [
+                'license_key_hash' => hash('sha256', $licenseKey),
+                'error' => $e->getMessage(),
+            ]);
 
             return [
                 'success' => false,
@@ -120,39 +132,42 @@ class KewirDevLicenseService
     }
 
     /**
-     * Fetch the authoritative license record for an already-validated token.
-     *
-     * The validate response only carries a short-lived JWT (its `expires_at` is
-     * the *token* expiry, not the licence expiry), so the licence details come
-     * from /info. Returns null when the details cannot be fetched.
+     * Fetch authoritative license details using the API's license_key query.
+     * Returns null when the details cannot be fetched or are incomplete.
      */
-    public function fetchLicenseInfo(string $token): ?array
+    public function fetchLicenseInfo(string $licenseKey): ?array
     {
-        if ($token === '') {
+        if ($licenseKey === '') {
             return null;
         }
 
         try {
             $response = Http::withHeaders([
-                'Authorization' => 'Bearer '.$token,
                 'Accept'        => 'application/json',
                 'User-Agent'    => config('license.api.user_agent', 'HMS-IPTV/1.0'),
             ])
             ->timeout($this->timeout)
-            ->get($this->baseUrl.'/info');
+            ->get($this->baseUrl.'/info', ['license_key' => $licenseKey]);
 
             $json = $response->json();
 
-            if ($response->successful() && is_array($json) && ! empty($json['success']) && is_array($json['data'] ?? null)) {
+            if ($response->successful()
+                && is_array($json)
+                && ($json['success'] ?? false) === true
+                && is_array($json['data'] ?? null)
+                && self::hasValidLicenseInfo($json['data'])) {
                 return $json['data'];
             }
 
             Log::warning('kewirdev.com license info fetch failed', [
                 'status' => $response->status(),
-                'body'   => $json,
+                'license_key_hash' => hash('sha256', $licenseKey),
             ]);
         } catch (\Throwable $e) {
-            Log::warning('kewirdev.com license info fetch error', ['error' => $e->getMessage()]);
+            Log::warning('kewirdev.com license info fetch error', [
+                'license_key_hash' => hash('sha256', $licenseKey),
+                'error' => $e->getMessage(),
+            ]);
         }
 
         return null;
@@ -179,28 +194,38 @@ class KewirDevLicenseService
             return ['success' => false, 'message' => self::failureMessage($result)];
         }
 
-        $info = $this->fetchLicenseInfo((string) ($result['token'] ?? ''));
+        $info = $this->fetchLicenseInfo($licenseKey);
+
+        if ($info === null) {
+            return [
+                'success' => false,
+                'message' => 'The license server validated the key but did not return valid license details. Please try again later.',
+            ];
+        }
 
         $values = [
-            'hotel_name'   => $info['hotel_name'] ?? 'Licensed',
-            'license_type' => self::normalizeLicenseType($info['license_type'] ?? null),
-            'status'       => License::STATUS_ACTIVE,
-            'max_devices'  => self::normalizeMaxDevices($info),
-            'expires_at'   => $info['expires_at'] ?? null,
-            'features'     => self::normalizeFeatures($info['features'] ?? $result['features'] ?? null),
+            'hotel_id' => $info['hotel_id'] ?? null,
+            'hotel_name' => $info['hotel_name'] ?? 'Licensed Hotel',
+            'device_id' => $deviceInfo['device_id'],
+            'device_type' => $deviceInfo['device_type'],
+            'device_fingerprint' => LicenseDevice::generateFingerprint($deviceInfo),
+            'license_type' => self::normalizeLicenseType($info['license_type']),
+            'status' => License::STATUS_ACTIVE,
+            'max_devices' => self::normalizeMaxDevices($info),
+            'expires_at' => $info['expires_at'],
+            'features' => self::normalizeFeatures($info['features']),
+            'last_validated_at' => now(),
         ];
 
-        $license = License::where('license_key', $licenseKey)->first();
+        $license = DB::transaction(function () use ($licenseKey, $values): License {
+            License::query()
+                ->where('license_key', '!=', $licenseKey)
+                ->where('status', License::STATUS_ACTIVE)
+                ->update(['status' => License::STATUS_SUSPENDED]);
 
-        if ($license) {
-            $license->update($values);
-        } else {
-            License::create(array_merge($values, [
-                'license_key'     => $licenseKey,
-                'hotel_id'        => $info['hotel_id'] ?? $licenseKey,
-                'current_devices' => 0,
-            ]));
-        }
+            return License::updateOrCreate(['license_key' => $licenseKey], $values);
+        });
+        Cache::forget('kewirdev_license_check:'.$license->id.':'.hash('sha256', $licenseKey));
 
         return [
             'success' => true,
@@ -223,13 +248,13 @@ class KewirDevLicenseService
     }
 
     /**
-     * kewirdev.com accepts only these licence types; map anything else to enterprise.
+     * Keep an unknown type at the least-privileged tier.
      */
     public static function normalizeLicenseType(?string $type): string
     {
         $allowed = ['trial', 'basic', 'premium', 'enterprise', 'perpetual'];
 
-        return $type !== null && in_array($type, $allowed, true) ? $type : License::LICENSE_TYPE_ENTERPRISE;
+        return $type !== null && in_array($type, $allowed, true) ? $type : License::LICENSE_TYPE_TRIAL;
     }
 
     public static function normalizeFeatures($features): array
@@ -241,17 +266,44 @@ class KewirDevLicenseService
         if (is_string($features) && $features !== '') {
             $decoded = json_decode($features, true);
 
-            return is_array($decoded) ? $decoded : ['*'];
+            return is_array($decoded) ? $decoded : [];
         }
 
-        return ['*'];
+        return [];
     }
 
-    protected static function normalizeMaxDevices(?array $info): int
+    public static function normalizeMaxDevices(?array $info): int
     {
         $max = $info['device_usage']['maximum'] ?? $info['max_devices'] ?? null;
 
-        return is_numeric($max) && (int) $max > 0 ? (int) $max : 50;
+        return is_numeric($max) && (int) $max > 0 ? (int) $max : 1;
+    }
+
+    private static function hasValidLicenseInfo(array $info): bool
+    {
+        if (($info['is_valid'] ?? false) !== true
+            || strtolower((string) ($info['status'] ?? '')) !== License::STATUS_ACTIVE
+            || ! in_array($info['license_type'] ?? null, ['trial', 'basic', 'premium', 'enterprise', 'perpetual'], true)
+            || ! is_array($info['features'] ?? null)
+            || ! is_numeric($info['device_usage']['maximum'] ?? null)
+            || (int) $info['device_usage']['maximum'] < 1
+            || ! array_key_exists('expires_at', $info)) {
+            return false;
+        }
+
+        if ($info['license_type'] === 'trial' && $info['expires_at'] === null) {
+            return false;
+        }
+
+        if ($info['expires_at'] !== null) {
+            try {
+                \Illuminate\Support\Carbon::parse($info['expires_at']);
+            } catch (\Throwable) {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     /**
