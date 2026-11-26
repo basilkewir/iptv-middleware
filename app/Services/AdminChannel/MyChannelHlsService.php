@@ -589,7 +589,7 @@ class MyChannelHlsService
         );
 
         $cmd = sprintf(
-            '%s -y -hide_banner -loglevel warning -ss %d -i %s -map 0:v:0 -map 0:a:0? -vf %s -c:v %s -profile:v %s -g %d -r %d -vsync cfr -c:a aac -profile:a aac_low -ac 2 -ar 48000 -b:a 128k -video_track_timescale 90000 -sn -dn%s -movflags +faststart %s',
+            '%s -y -hide_banner -loglevel warning -ss %d -i %s -map 0:v:0 -map 0:a:0? -vf %s -c:v %s -profile:v %s -g %d -r %d -fps_mode cfr -c:a aac -profile:a aac_low -ac 2 -ar 48000 -b:a 128k -video_track_timescale 90000 -sn -dn%s -movflags +faststart %s',
             $this->ffmpeg,
             max(0, $start),
             escapeshellarg($srcPath),
@@ -1024,7 +1024,7 @@ class MyChannelHlsService
     private function writeTickerFile(string $streamDir, AdminChannel $channel): void
     {
         $text = ($channel->enable_ticker && $channel->ticker_text)
-            ? $channel->ticker_text
+            ? preg_replace('/\s+/u', ' ', trim((string) $channel->ticker_text))
             : '';
 
         $slug    = $channel->channel_slug ?? basename($streamDir);
@@ -1307,6 +1307,7 @@ stage1_loop() {
         log "STAGE1 start"
         \$NICE \$IONICE "\$FFMPEG" -y -hide_banner -loglevel warning \\
             -fflags +genpts \\
+            -thread_queue_size 1024 \\
             -re -stream_loop -1 -f concat -safe 0 -i "\$CONCAT" \\
             -map 0:v:0 -map 0:a:0 \\
             -c:v copy -c:a pcm_s16le -f nut \\
@@ -1449,11 +1450,12 @@ BASH;
         $overlayEnable = $this->overlayEnableExpression($channel, $files, $anchor);
 
         $resolution = $channel->output_resolution ?: '1280x720';
-        $bitrate    = $channel->output_bitrate ?: 2200;
+        $bitrate    = $channel->output_bitrate ?: 3500;
         $fps        = max(1, (int) ($channel->output_frame_rate ?: 25));
         $height     = $this->evenDimension($this->resolutionHeight($resolution));
         $width      = $this->evenDimension($this->resolutionWidth($resolution));
         $gop        = $fps * 2;
+        $hlsBaseUrl = rtrim((string) config('app.url'), '/') . '/hls/' . basename($streamDir) . '/';
 
         [$extraInputs, $filterComplex] = $this->buildFiltergraph(
             $streamDir, $channel, $width, $height, $fps, $canvasMode, $overlayEnable
@@ -1463,7 +1465,7 @@ BASH;
 
         $videoCodec = (strtolower($channel->transcoding_device ?? 'cpu') === 'gpu' && $this->hasNvenc())
             ? 'h264_nvenc -preset p4 -tune ll -rc vbr -cq 28 -b:v 0'
-            : "libx264 -preset ultrafast -tune zerolatency -crf 28 -threads {$this->threadBudget()}";
+            : "libx264 -preset veryfast -tune zerolatency -crf 23 -threads {$this->threadBudget()}";
 
         $script = <<<BASH
 #!/bin/bash
@@ -1479,17 +1481,20 @@ if [ "\$N" -gt 0 ] 2>/dev/null; then START_N="-start_number \$N"; fi
 
 exec {$this->ffmpeg} -y -hide_banner -loglevel warning \\
     -fflags +discardcorrupt \\
+    -thread_queue_size 1024 \\
     -f nut -i "\$FIFO" \\
+    -thread_queue_size 1024 \\
     -f lavfi -i anullsrc=channel_layout=stereo:sample_rate=48000 \\
 {$inputLines}    -c:v {$videoCodec} \\
     -maxrate {$bitrate}k -bufsize {$bitrate}k -g {$gop} -pix_fmt yuv420p \\
-    -vsync cfr \\
+    -fps_mode cfr \\
     -filter_complex "{$filterComplex}" \\
     -map '[vout]' -map '[aout]' \\
     -c:a aac -b:a 128k -ac 2 -ar 48000 \\
     -f hls -hls_time {$this->segmentDuration} -hls_list_size {$this->playlistSize} \\
     -hls_flags independent_segments+delete_segments+omit_endlist+temp_file+append_list+discont_start \\
     -hls_allow_cache 0 \\
+    -hls_base_url {$hlsBaseUrl} \\
     -hls_segment_type mpegts \\
     -muxdelay 0 -muxpreload 0 \\
     -max_muxing_queue_size 4096 \\
@@ -2259,12 +2264,12 @@ BASH;
 
         if ($canvasMode === 'static') {
             // Decoded once and held for the life of Stage 2 (repeatlast).
-            $extraInputs[] = '-i ' . escapeshellarg($canvasPath);
+            $extraInputs[] = '-thread_queue_size 4096 -i ' . escapeshellarg($canvasPath);
         } else {
             // image2 with -loop 1 re-opens the file by path for every packet,
             // so rewriting overlay.png is picked up without any restart.
             $extraInputs[] = sprintf(
-                '-f image2 -loop 1 -framerate %d -i %s',
+                '-thread_queue_size 4096 -f image2 -loop 1 -framerate %d -i %s',
                 $canvasFps,
                 escapeshellarg($canvasPath)
             );

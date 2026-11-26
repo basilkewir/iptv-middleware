@@ -56,7 +56,7 @@ return [
     |            life of Stage 2. Overlay edits then need an encoder restart
     |            (Stage 1 still never restarts).
     */
-    'canvas_mode' => env('PLAYOUT_CANVAS_MODE', 'png'),
+    'canvas_mode' => env('PLAYOUT_CANVAS_MODE', 'static'),
 
     // Frames per second at which the canvas input is refreshed (1 = ~1s latency).
     'canvas_fps' => max(1, (int) env('PLAYOUT_CANVAS_FPS', 2)),
