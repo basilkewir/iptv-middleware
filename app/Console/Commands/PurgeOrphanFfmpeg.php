@@ -291,7 +291,35 @@ class PurgeOrphanFfmpeg extends Command
 
             $segments = glob("{$dir}/seg_*.ts") ?: [];
 
+            // Never delete a segment that the live playlist still advertises.
+            // Without this guard a stalled encoder can leave old entries in
+            // the HLS window and the age-based sweep turns them into 404s.
+            $protected = [];
+            foreach (['index.m3u8', 'playlist.m3u8'] as $playlistName) {
+                $playlistPath = "{$dir}/{$playlistName}";
+                if (! is_file($playlistPath)) {
+                    continue;
+                }
+
+                foreach (file($playlistPath, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES) ?: [] as $line) {
+                    $line = trim($line);
+                    if ($line === '' || str_starts_with($line, '#')) {
+                        continue;
+                    }
+
+                    $path = parse_url($line, PHP_URL_PATH) ?: $line;
+                    $name = basename($path);
+                    if (preg_match('/^seg_\d+\.ts$/', $name)) {
+                        $protected[$name] = true;
+                    }
+                }
+            }
+
             foreach ($segments as $file) {
+                if (isset($protected[basename($file)])) {
+                    continue;
+                }
+
                 if ((time() - (int) @filemtime($file)) < $maxAge) {
                     continue;
                 }

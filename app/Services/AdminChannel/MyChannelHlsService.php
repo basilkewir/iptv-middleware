@@ -315,6 +315,23 @@ class MyChannelHlsService
             }
         }
 
+        // A failed launch can overwrite playout.pid with a short-lived PID
+        // while the original lock-holding supervisor is still healthy. Find
+        // that supervisor before declaring the channel dead, otherwise the
+        // watchdog attempts a restart every minute.
+        foreach (glob('/proc/[0-9]*/cmdline') ?: [] as $cmdlinePath) {
+            $cmdline = @file_get_contents($cmdlinePath);
+            if ($cmdline === false || ! str_contains($cmdline, $slug) || ! str_contains($cmdline, 'playout.sh')) {
+                continue;
+            }
+
+            $pid = (int) basename(dirname($cmdlinePath));
+            if ($pid > 0) {
+                @file_put_contents($pidFile, (string) $pid);
+                return true;
+            }
+        }
+
         // Nothing alive — drop the stale pid file so it can't linger forever.
         if (is_file($pidFile)) {
             @unlink($pidFile);
@@ -1260,6 +1277,12 @@ RELOAD_FLAG="{$reloadFlag}"
 RELOAD_STAGE2_FLAG="{$reloadStage2Flag}"
 STAGE2_READY="{$stage2Ready}"
 
+# Single-instance lock outside the per-channel directory so cleanup cannot
+# delete/recreate the lock inode while another container holds it.
+mkdir -p /var/www/storage/app/playout-locks
+exec 9>"/var/www/storage/app/playout-locks/{$channel->channel_slug}.lock"
+flock -n 9 || exit 0
+
 log() { echo "\$(date '+%Y-%m-%d %H:%M:%S') \$*" >> "\$LOG"; }
 
 # Highest segment already on disk + 1, so every relaunch appends to the
@@ -1492,7 +1515,7 @@ exec {$this->ffmpeg} -y -hide_banner -loglevel warning \\
     -map '[vout]' -map '[aout]' \\
     -c:a aac -b:a 128k -ac 2 -ar 48000 \\
     -f hls -hls_time {$this->segmentDuration} -hls_list_size {$this->playlistSize} \\
-    -hls_flags independent_segments+delete_segments+omit_endlist+temp_file+append_list+discont_start \\
+    -hls_flags independent_segments+omit_endlist+temp_file+append_list+discont_start \\
     -hls_allow_cache 0 \\
     -hls_base_url {$hlsBaseUrl} \\
     -hls_segment_type mpegts \\

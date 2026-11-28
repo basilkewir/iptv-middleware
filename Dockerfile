@@ -11,6 +11,7 @@ RUN apt-get update && apt-get install -y \
     && docker-php-ext-install pdo_mysql mbstring exif pcntl bcmath gd zip opcache intl \
     && pecl install redis \
     && docker-php-ext-enable redis \
+    && sed -i 's/;clear_env = no/clear_env = no/' /usr/local/etc/php-fpm.d/www.conf \
     && apt-get clean && rm -rf /var/lib/apt/lists/*
 
 COPY --from=composer:2 /usr/bin/composer /usr/bin/composer
@@ -26,8 +27,6 @@ RUN groupadd -g 1000 www && useradd -u 1000 -ms /bin/bash -g www www \
     && sed -i 's/group = www-data/group = www/' /usr/local/etc/php-fpm.d/www.conf
 
 WORKDIR /var/www
-
-USER www
 
 EXPOSE 9000
 
