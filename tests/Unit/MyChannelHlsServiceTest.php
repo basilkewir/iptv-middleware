@@ -137,7 +137,7 @@ class MyChannelHlsServiceTest extends TestCase
 
         // Nothing may touch timestamps before the timeline is rebuilt: an
         // upstream PTS jump must never reach the ticker, the clock or x264.
-        $this->assertStringStartsWith('[0:v]fps=25,setpts=N/(25*TB)[vnorm]', $vf);
+        $this->assertStringStartsWith('[0:v]setpts=N/(25*TB),fps=25[vnorm]', $vf);
     }
 
     public function test_canvas_input_is_always_present_for_live_overlay_control(): void
@@ -162,7 +162,8 @@ class MyChannelHlsServiceTest extends TestCase
     {
         [, $vf] = $this->graph($this->plainChannel());
 
-        $this->assertStringContainsString('[0:a][1:a]amix=inputs=2', $vf);
+        $this->assertStringContainsString('[0:a]asetpts=N/SR/TB[a0]', $vf);
+        $this->assertStringContainsString('[a0][1:a]amix=inputs=2', $vf);
     }
 
     public function test_ticker_and_clock_are_omitted_when_disabled(): void

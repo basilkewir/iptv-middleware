@@ -1283,6 +1283,14 @@ mkdir -p /var/www/storage/app/playout-locks
 exec 9>"/var/www/storage/app/playout-locks/{$channel->channel_slug}.lock"
 flock -n 9 || exit 0
 
+# Playout normally runs as root, while overlay updates run through PHP-FPM as
+# www. Keep the stream directory writable by the web user so logo/ticker temp
+# files can be created atomically without permission errors.
+if [ "\$(id -u)" -eq 0 ]; then
+    chown -R www:www "\$STREAM_DIR" 2>/dev/null || true
+    chmod -R u+rwX,g+rwX "\$STREAM_DIR" 2>/dev/null || true
+fi
+
 log() { echo "\$(date '+%Y-%m-%d %H:%M:%S') \$*" >> "\$LOG"; }
 
 # Highest segment already on disk + 1, so every relaunch appends to the
@@ -1331,7 +1339,7 @@ stage1_loop() {
         \$NICE \$IONICE "\$FFMPEG" -y -hide_banner -loglevel warning \\
             -fflags +genpts \\
             -thread_queue_size 1024 \\
-            -re -stream_loop -1 -f concat -safe 0 -i "\$CONCAT" \\
+            -stream_loop -1 -f concat -safe 0 -i "\$CONCAT" \\
             -map 0:v:0 -map 0:a:0 \\
             -c:v copy -c:a pcm_s16le -f nut \\
             "\$FIFO" >> "\$LOG" 2>&1 &
@@ -1514,6 +1522,7 @@ exec {$this->ffmpeg} -y -hide_banner -loglevel warning \\
     -filter_complex "{$filterComplex}" \\
     -map '[vout]' -map '[aout]' \\
     -c:a aac -b:a 128k -ac 2 -ar 48000 \\
+    -re \\
     -f hls -hls_time {$this->segmentDuration} -hls_list_size {$this->playlistSize} \\
     -hls_flags independent_segments+omit_endlist+temp_file+append_list+discont_start \\
     -hls_allow_cache 0 \\
@@ -2275,11 +2284,12 @@ BASH;
         $canvasInputIndex = 2;
 
         // ── Head: rebuild the output timeline as a pure frame counter ────────
-        $filters[] = "[0:v]fps={$fps},setpts=N/({$fps}*TB)[vnorm]";
+        $filters[] = "[0:v]setpts=N/({$fps}*TB),fps={$fps}[vnorm]";
         $lastVideo = '[vnorm]';
 
         // Silence bed is always input 1 so amix always has exactly two inputs.
-        $filters[] = "[0:a][{$audioInputIndex}:a]amix=inputs=2:duration=first:dropout_transition=0,aresample=48000:async=1,asetpts=N/SR/TB[aout]";
+        $filters[] = "[0:a]asetpts=N/SR/TB[a0]";
+        $filters[] = "[a0][{$audioInputIndex}:a]amix=inputs=2:duration=first:dropout_transition=0,aresample=48000:async=1[aout]";
 
         // ── Canvas: logo + watermark, already composited onto a full frame ───
         $canvasPath = $this->ramDir($channel) . '/overlay.png';
