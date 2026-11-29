@@ -1134,7 +1134,10 @@ class MyChannelHlsService
     private function resolvePlaylist(AdminChannel $channel): Collection
     {
         $items = MyChannelPlaylist::where('channel_id', $channel->id)
+            ->where('is_active', true)
+            ->whereHas('content', fn ($query) => $query->where('is_active', true))
             ->orderBy('order_index')
+            ->orderBy('id')
             ->with('content')
             ->get()
             ->map(fn ($item) => $item->content)

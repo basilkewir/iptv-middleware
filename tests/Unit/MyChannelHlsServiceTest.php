@@ -775,6 +775,24 @@ class MyChannelHlsServiceTest extends TestCase
         @rmdir($dir);
     }
 
+    public function test_resolvePlaylist_keeps_active_items_in_saved_order(): void
+    {
+        Storage::fake('public');
+
+        $channel = $this->persistChannel('ordered-playlist');
+        $first = $this->persistContent($channel, 1, 'first');
+        $second = $this->persistContent($channel, 2, 'second');
+        $disabledItem = $this->persistContent($channel, 3, 'disabled item');
+        $disabledContent = $this->persistContent($channel, 4, 'disabled content');
+
+        MyChannelPlaylist::where('content_id', $disabledItem->id)->update(['is_active' => false]);
+        $disabledContent->update(['is_active' => false]);
+
+        $resolved = $this->invoke('resolvePlaylist', $channel);
+
+        $this->assertSame([$first->id, $second->id], $resolved->pluck('id')->all());
+    }
+
     // ── Fixtures ─────────────────────────────────────────────────────────────
 
     private function persistChannel(string $slug): AdminChannel
