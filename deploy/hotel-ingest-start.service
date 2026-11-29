@@ -1,0 +1,15 @@
+[Unit]
+Description=Restore hotel IPTV ingests after Docker starts
+After=docker.service network-online.target
+Wants=network-online.target
+Requires=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/hotel-ingest-start
+TimeoutStartSec=300
+Nice=10
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

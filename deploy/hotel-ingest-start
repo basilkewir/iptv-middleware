@@ -1,0 +1,42 @@
+#!/usr/bin/env bash
+# Restore the Dockerized hotel IPTV ingests once at boot without recreating or
+# restarting any running container. When the scheduler's Compose command already
+# includes the startup pass, this hook stands down so two starters cannot race.
+set -euo pipefail
+
+CONTAINER="${HOTEL_SCHEDULER_CONTAINER:-middleware-scheduler}"
+LOG=/var/log/hotel-ingest-start.log
+
+log() {
+    printf '%s %s\n' "$(date -u +'%Y-%m-%dT%H:%M:%SZ')" "$*" | tee -a "$LOG"
+}
+
+for _ in $(seq 1 60); do
+    if [[ "$(docker inspect -f '{{.State.Running}}' "$CONTAINER" 2>/dev/null || true)" == "true" ]]; then
+        break
+    fi
+    sleep 2
+done
+
+if [[ "$(docker inspect -f '{{.State.Running}}' "$CONTAINER" 2>/dev/null || true)" != "true" ]]; then
+    log "$CONTAINER did not start; leaving recovery to the scheduler"
+    exit 1
+fi
+
+command_json=$(docker inspect -f '{{json .Config.Cmd}}' "$CONTAINER")
+if [[ "$command_json" == *"ingest:ensure-all"* ]]; then
+    log "$CONTAINER already runs the startup ingest pass; standing down"
+    exit 0
+fi
+
+log "$CONTAINER uses the legacy startup command; restoring live ingests"
+for _ in $(seq 1 12); do
+    if docker exec "$CONTAINER" php artisan ingest:ensure-all >>"$LOG" 2>&1; then
+        log "live ingests restored"
+        exit 0
+    fi
+    sleep 5
+done
+
+log "ingest recovery did not complete; scheduler watchdog will keep retrying"
+exit 1
