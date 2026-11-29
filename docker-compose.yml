@@ -55,7 +55,8 @@ services:
       redis:
         condition: service_healthy
 
-  # Scheduler — runs artisan schedule:run every minute
+  # Scheduler — runs artisan schedule:run every minute. The one-shot ingest
+  # pass restores live channels immediately when the container/server starts.
   scheduler:
     build:
       context: .
@@ -64,7 +65,7 @@ services:
     restart: unless-stopped
     working_dir: /var/www
     command: >
-      sh -c "while true; do php artisan schedule:run >> /dev/null 2>&1; sleep 60; done"
+      sh -c "php artisan ingest:ensure-all >> /dev/null 2>&1; while true; do php artisan schedule:run >> /dev/null 2>&1; sleep 60; done"
     volumes:
       - ./:/var/www
     environment:

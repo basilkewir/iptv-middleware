@@ -464,7 +464,7 @@ stdout_logfile_maxbytes=50MB
 stdout_logfile_backups=3
 
 [program:iptv-scheduler]
-command=bash -c 'while true; do php ${APP_DIR}/artisan schedule:run >> ${APP_DIR}/storage/logs/scheduler.log 2>&1; sleep 60; done'
+command=bash -c 'php ${APP_DIR}/artisan ingest:ensure-all >> ${APP_DIR}/storage/logs/scheduler.log 2>&1; while true; do php ${APP_DIR}/artisan schedule:run >> ${APP_DIR}/storage/logs/scheduler.log 2>&1; sleep 60; done'
 directory=${APP_DIR}
 ; Same reason as iptv-queue: schedule:run drives channels:watchdog and
 ; ingest:ensure-all, which call MyChannelHlsService::start() and therefore
