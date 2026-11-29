@@ -12,7 +12,9 @@ log() {
 }
 
 for _ in $(seq 1 60); do
-    if [[ "$(docker inspect -f '{{.State.Running}}' "$CONTAINER" 2>/dev/null || true)" == "true" ]]; then
+    scheduler_running="$(docker inspect -f '{{.State.Running}}' "$CONTAINER" 2>/dev/null || true)"
+    mysql_health="$(docker inspect -f '{{if .State.Health}}{{.State.Health.Status}}{{end}}' hotel-mysql 2>/dev/null || true)"
+    if [[ "$scheduler_running" == "true" && "$mysql_health" == "healthy" ]]; then
         break
     fi
     sleep 2
@@ -20,6 +22,11 @@ done
 
 if [[ "$(docker inspect -f '{{.State.Running}}' "$CONTAINER" 2>/dev/null || true)" != "true" ]]; then
     log "$CONTAINER did not start; leaving recovery to the scheduler"
+    exit 1
+fi
+
+if [[ "$(docker inspect -f '{{if .State.Health}}{{.State.Health.Status}}{{end}}' hotel-mysql 2>/dev/null || true)" != "healthy" ]]; then
+    log "hotel-mysql did not become healthy; leaving recovery to the scheduler"
     exit 1
 fi
 
