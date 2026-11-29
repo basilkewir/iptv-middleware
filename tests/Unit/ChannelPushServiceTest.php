@@ -292,12 +292,7 @@ class ChannelPushServiceTest extends TestCase
         // Create a mock that extends the real service and overrides the shell-exec parts
         $mock = \Mockery::mock(ChannelPushService::class)->makePartial();
         $mock->shouldReceive('isWrapperAlive')->andReturn(true);
-        // Prevent actual shell execution by mocking the private method via reflection
-        $ref = new \ReflectionClass($mock);
-        $method = $ref->getMethod('executePushWrapper');
-        $method->setAccessible(true);
-        // We can't easily mock private methods, so use a different approach:
-        // Override the whole startPush to test the logic without FFmpeg
+        // Override startPush so this unit test never launches FFmpeg.
         $mock->shouldReceive('startPush')->once()->andReturnUsing(
             function ($channel, $destination, $streamKey, $videoBitrate, $audioBitrate) {
                 return ChannelPushDestination::create([

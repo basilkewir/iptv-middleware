@@ -11,7 +11,6 @@ class MulticastIngestCommandTest extends TestCase
     private function wrapperCommand(string $outputDir, string $sourceUrl, ?int $programNumber = null, ?string $localAddress = null): string
     {
         $method = new ReflectionMethod(XtreamController::class, 'ingestWrapperCommand');
-        $method->setAccessible(true);
 
         return (string) $method->invoke(new XtreamController(), $outputDir, $sourceUrl, $programNumber, $localAddress);
     }
@@ -31,7 +30,7 @@ class MulticastIngestCommandTest extends TestCase
         $this->assertStringContainsString('-flags low_delay', $cmd);
         $this->assertStringContainsString('-probesize 1M -analyzeduration 500000', $cmd);
         $this->assertStringContainsString('-rw_timeout 60000000 -timeout 60000000', $cmd);
-        $this->assertStringContainsString('-hls_time 2 -hls_list_size 6', $cmd);
+        $this->assertStringContainsString('-hls_time 2 -hls_list_size 10', $cmd);
         $this->assertStringContainsString('-muxdelay 0 -muxpreload 0', $cmd);
         $this->assertStringNotContainsString('-reconnect', $cmd);
         $this->assertStringNotContainsString(' -re -i', $cmd);

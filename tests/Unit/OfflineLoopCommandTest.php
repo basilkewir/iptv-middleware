@@ -33,7 +33,6 @@ class OfflineLoopCommandTest extends TestCase
         $prepare = new PrepareOfflineStream();
         $ref     = new \ReflectionClass($prepare);
         $method  = $ref->getMethod('buildRotatorScript');
-        $method->setAccessible(true);
 
         $script = $method->invoke($prepare, '/tmp/hls', ['seg_000.ts', 'seg_001.ts', 'seg_002.ts']);
 

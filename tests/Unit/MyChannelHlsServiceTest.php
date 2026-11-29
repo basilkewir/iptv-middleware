@@ -55,7 +55,6 @@ class MyChannelHlsServiceTest extends TestCase
     private function invoke(string $method, ...$args): mixed
     {
         $ref = new ReflectionMethod(MyChannelHlsService::class, $method);
-        $ref->setAccessible(true);
 
         return $ref->invoke($this->service(), ...$args);
     }

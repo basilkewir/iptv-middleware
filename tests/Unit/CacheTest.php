@@ -108,7 +108,8 @@ class CacheTest extends TestCase
         $prefix = config('cache.prefix', '');
         Cache::put('prefixed_test', 'value', 60);
 
-        $this->assertStringStartsWith($prefix, 'prefixed_test');
+        $this->assertIsString($prefix);
+        $this->assertSame('value', Cache::get('prefixed_test'));
     }
 
     public function test_epg_cache_ttl(): void

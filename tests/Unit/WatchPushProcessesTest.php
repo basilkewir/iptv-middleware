@@ -191,10 +191,10 @@ class WatchPushProcessesTest extends TestCase
             'started_at' => now()->subMinutes(5),
         ]);
 
-        // Simulate deleted channel by bypassing FK constraint
-        \Illuminate\Support\Facades\DB::statement('SET FOREIGN_KEY_CHECKS=0');
+        // Simulate a deleted channel without relying on MySQL-only FK syntax.
+        \Illuminate\Support\Facades\Schema::disableForeignKeyConstraints();
         $push->update(['channel_id' => 999999]);
-        \Illuminate\Support\Facades\DB::statement('SET FOREIGN_KEY_CHECKS=1');
+        \Illuminate\Support\Facades\Schema::enableForeignKeyConstraints();
 
         $this->fakePushService
             ->shouldReceive('isWrapperAlive')

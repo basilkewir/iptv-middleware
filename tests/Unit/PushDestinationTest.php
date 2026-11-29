@@ -142,7 +142,7 @@ class PushDestinationTest extends TestCase
 
     public function test_authenticated_url_non_rtmp_srt_returns_plain_url(): void
     {
-        $dest = PushDestination::create([
+        $dest = new PushDestination([
             'name' => 'HLS',
             'protocol' => 'hls',
             'url' => 'http://cdn.example.com/live.m3u8',
