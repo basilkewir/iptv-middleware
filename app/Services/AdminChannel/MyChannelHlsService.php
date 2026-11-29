@@ -1510,7 +1510,10 @@ N="\${1:-0}"
 START_N=""
 if [ "\$N" -gt 0 ] 2>/dev/null; then START_N="-start_number \$N"; fi
 
+# -re is an input option. It must precede the NUT input; FFmpeg 7 rejects it
+# when it appears among the HLS output options.
 exec {$this->ffmpeg} -y -hide_banner -loglevel warning \\
+    -re \\
     -fflags +discardcorrupt \\
     -thread_queue_size 1024 \\
     -f nut -i "\$FIFO" \\
@@ -1522,7 +1525,6 @@ exec {$this->ffmpeg} -y -hide_banner -loglevel warning \\
     -filter_complex "{$filterComplex}" \\
     -map '[vout]' -map '[aout]' \\
     -c:a aac -b:a 128k -ac 2 -ar 48000 \\
-    -re \\
     -f hls -hls_time {$this->segmentDuration} -hls_list_size {$this->playlistSize} \\
     -hls_flags independent_segments+omit_endlist+temp_file+append_list+discont_start \\
     -hls_allow_cache 0 \\
